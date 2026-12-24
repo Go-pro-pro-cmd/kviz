@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Новогодний квиз — большой экран</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="projector">
+  <div class="garland"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="ornament ornament-left"></div><div class="ornament ornament-right"></div>
+  <main class="wrap wide">
+    <div class="eyebrow">Праздничная интеллектуальная игра</div>
+    <h1>Новогодний квиз</h1>
+    <div class="divider-decor"></div>
+    <section id="lobby" class="card lobby-screen">
+      <h2>Сканируйте QR-код и присоединяйтесь</h2>
+      <img class="qr" src="/static/qr.png" alt="QR-код для входа в игру">
+      <p class="big" id="count">Игроков: 0</p>
+    </section>
+    <section id="game" class="card" style="display:none">
+      <div class="timer"><div id="bar"></div></div>
+      <p class="big" id="time"></p>
+      <p class="question screen-question" id="qtext"></p>
+      <div class="options screen-options" id="opts"></div>
+      <p class="muted" id="answered"></p>
+    </section>
+    <section id="board" class="card" style="display:none">
+      <h2>Таблица лидеров</h2>
+      <table id="tbl" class="screen-table"></table>
+    </section>
+    <section id="final" class="card final-card" style="display:none">
+      <div class="final-kicker">Итоги праздничной игры</div>
+      <h2>Победитель вечера</h2>
+      <p class="winner" id="winner"></p>
+      <div class="divider-decor"></div>
+      <p class="muted">Благодарим всех за участие!</p>
+    </section>
+  </main>
+  <div class="garland garland-bottom"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+  <script src="/static/snow.js"></script>
+  <script>
+    const socket = io(), $ = id => document.getElementById(id);
+    socket.on("connect", () => socket.emit("screen_join"));
+    let maxTime = 10, lastIndex = -1;
+    socket.on("screen_state", d => {
+      const inGame = d.phase === "question" || d.phase === "results";
+      $("lobby").style.display = d.phase === "lobby" ? "block" : "none";
+      $("game").style.display = inGame ? "block" : "none";
+      $("board").style.display = (d.phase === "results" || d.phase === "finished") ? "block" : "none";
+      $("final").style.display = d.phase === "finished" ? "block" : "none";
+      $("count").textContent = `Игроков: ${d.players}`;
+      if (d.question) {
+        if (d.question.index !== lastIndex) { lastIndex = d.question.index; maxTime = Math.max(d.remaining, 1); }
+        maxTime = Math.max(maxTime, d.remaining);
+        $("qtext").textContent = d.question.text;
+        $("opts").innerHTML = "";
+        d.question.options.forEach((option, i) => {
+          const div = document.createElement("div");
+          div.className = "screen-option";
+          div.textContent = `${String.fromCharCode(65+i)}. ${option}`;
+          $("opts").appendChild(div);
+        });
+      }
+      $("time").textContent = d.phase === "question" ? Math.ceil(d.remaining) : "";
+      $("bar").style.width = d.phase === "question" ? (d.remaining / maxTime * 100) + "%" : "0%";
+      $("answered").textContent = `Ответили: ${d.answered} из ${d.players}`;
+      $("tbl").innerHTML = "";
+      d.leaders.forEach((r, i) => {
+        const tr = document.createElement("tr");
+        [String(i+1), r.nick, String(r.score)].forEach(value => {
+          const td = document.createElement("td"); td.textContent = value; tr.appendChild(td);
+        });
+        $("tbl").appendChild(tr);
+      });
+      if (d.winner) $("winner").textContent = `${d.winner.nick} · ${d.winner.score} баллов`;
+    });
+  </script>
+</body>
+</html>

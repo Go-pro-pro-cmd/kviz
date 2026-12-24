@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="ru">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+    <title>Админ-панель — Новогодний квиз</title>
+
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+
+<body>
+
+    <div class="garland">
+        <i></i><i></i><i></i><i></i><i></i><i></i>
+        <i></i><i></i><i></i><i></i><i></i><i></i>
+        <i></i><i></i><i></i><i></i>
+    </div>
+
+    <div class="ornament ornament-left"></div>
+    <div class="ornament ornament-right"></div>
+
+    <main class="wrap wide">
+
+        <div class="eyebrow">
+            Управление мероприятием
+        </div>
+
+        <h1>Панель ведущего</h1>
+
+        <div class="divider-decor"></div>
+
+
+        <!-- ВХОД -->
+
+        <section id="login" class="card">
+
+            <h2>Вход администратора</h2>
+
+            <input
+                id="pw"
+                type="password"
+                placeholder="Пароль ведущего"
+                autocomplete="current-password"
+            >
+
+            <button id="loginButton">
+                Войти
+            </button>
+
+            <p class="muted" id="err"></p>
+
+        </section>
+
+
+        <!-- ПАНЕЛЬ -->
+
+        <div id="panel" style="display:none">
+
+            <section class="stats-grid">
+
+                <div class="card stat">
+
+                    <div class="muted">
+                        Состояние
+                    </div>
+
+                    <div
+                        id="phase"
+                        class="stat-value"
+                    >
+                        —
+                    </div>
+
+                </div>
+
+
+                <div class="card stat">
+
+                    <div class="muted">
+                        Таймер
+                    </div>
+
+                    <div
+                        id="time"
+                        class="stat-value"
+                    >
+                        —
+                    </div>
+
+                </div>
+
+
+                <div class="card stat">
+
+                    <div class="muted">
+                        Игроки
+                    </div>
+
+                    <div
+                        id="counts"
+                        class="stat-value"
+                    >
+                        0
+                    </div>
+
+                </div>
+
+            </section>
+
+
+            <!-- УПРАВЛЕНИЕ -->
+
+            <section class="card">
+
+                <h2>Управление вопросом</h2>
+
+                <div class="row">
+
+                    <button
+                        class="green"
+                        id="nextButton"
+                    >
+                        Следующий вопрос / Завершить игру
+                    </button>
+
+                    <button
+                        id="skipButton"
+                    >
+                        Завершить вопрос раньше
+                    </button>
+
+                    <button
+                        class="gold"
+                        id="extend5Button"
+                    >
+                        Продлить на 5 секунд
+                    </button>
+
+                    <button
+                        class="gold"
+                        id="extend10Button"
+                    >
+                        Продлить на 10 секунд
+                    </button>
+
+                </div>
+
+            </section>
+
+
+            <!-- ПОБЕДИТЕЛЬ -->
+
+            <section
+                id="winnerBox"
+                class="card final-card"
+                style="display:none"
+            >
+
+                <div class="final-kicker">
+                    Победитель
+                </div>
+
+                <div
+                    class="winner"
+                    id="winner"
+                ></div>
+
+            </section>
+
+
+            <!-- РЕЙТИНГ -->
+
+            <section class="card">
+
+                <h2>Таблица лидеров</h2>
+
+                <div class="table-scroll">
+
+                    <table>
+
+                        <thead>
+                            <tr>
+                                <td>Место</td>
+                                <td>Игрок</td>
+                                <td>Очки</td>
+                            </tr>
+                        </thead>
+
+                        <tbody id="board"></tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <!-- СБРОС -->
+
+            <button
+                class="danger"
+                id="resetButton"
+            >
+                Сбросить игру и очки
+            </button>
+
+        </div>
+
+    </main>
+
+
+    <div class="garland garland-bottom">
+        <i></i><i></i><i></i><i></i><i></i><i></i>
+        <i></i><i></i><i></i><i></i><i></i><i></i>
+    </div>
+
+
+    <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+    <script src="/static/snow.js"></script>
+
+    <script>
+
+        const socket = io();
+
+        const $ = id => document.getElementById(id);
+
+        let password =
+            sessionStorage.getItem("admin_pw") || "";
+
+
+        const phaseNames = {
+            lobby: "Ожидание игроков",
+            question: "Идёт вопрос",
+            results: "Показаны результаты",
+            finished: "Игра завершена"
+        };
+
+
+        // ==========================================
+        // ВХОД
+        // ==========================================
+
+        function login() {
+
+            password = $("pw").value;
+
+            socket.emit("admin_join", {
+                password: password
+            });
+        }
+
+
+        $("loginButton").addEventListener(
+            "click",
+            login
+        );
+
+
+        $("pw").addEventListener("keydown", event => {
+
+            if (event.key === "Enter") {
+                login();
+            }
+
+        });
+
+
+        socket.on("connect", () => {
+
+            if (password) {
+
+                socket.emit("admin_join", {
+                    password: password
+                });
+
+            }
+
+        });
+
+
+        socket.on("admin_denied", () => {
+
+            $("err").textContent =
+                "Неверный пароль";
+
+        });
+
+
+        socket.on("admin_ok", () => {
+
+            sessionStorage.setItem(
+                "admin_pw",
+                password
+            );
+
+            $("login").style.display = "none";
+            $("panel").style.display = "block";
+
+        });
+
+
+        // ==========================================
+        // КОМАНДЫ
+        // ==========================================
+
+        function send(event, extra = {}) {
+
+            socket.emit(event, {
+                password: password,
+                ...extra
+            });
+
+        }
+
+
+        $("nextButton").addEventListener(
+            "click",
+            () => send("admin_next")
+        );
+
+
+        $("skipButton").addEventListener(
+            "click",
+            () => send("admin_skip")
+        );
+
+
+        $("extend5Button").addEventListener(
+            "click",
+            () => send("admin_extend", {seconds: 5})
+        );
+
+
+        $("extend10Button").addEventListener(
+            "click",
+            () => send("admin_extend", {seconds: 10})
+        );
+
+
+        $("resetButton").addEventListener(
+            "click",
+            () => {
+
+                const confirmed = confirm(
+                    "Обнулить очки всех игроков и начать заново?"
+                );
+
+                if (confirmed) {
+                    send("admin_reset");
+                }
+
+            }
+        );
+
+
+        // ==========================================
+        // ОБНОВЛЕНИЕ ПАНЕЛИ
+        // ==========================================
+
+        socket.on("admin_stats", d => {
+
+            const phase =
+                phaseNames[d.phase] || d.phase;
+
+            $("phase").textContent =
+                phase +
+                (
+                    d.index >= 0
+                        ? ` · вопрос ${d.index + 1} из ${d.total}`
+                        : ""
+                );
+
+
+            $("time").textContent =
+                d.phase === "question"
+                    ? Math.ceil(d.remaining) + " сек."
+                    : "—";
+
+
+            $("counts").textContent =
+                `${d.players} · ответили ${d.answered}`;
+
+
+            // Таблица рейтинга
+
+            const board = $("board");
+
+            board.innerHTML = "";
+
+            d.leaders.forEach((row, index) => {
+
+                const tr = document.createElement("tr");
+
+                [
+                    String(index + 1),
+                    row.nick,
+                    String(row.score)
+                ].forEach(value => {
+
+                    const td = document.createElement("td");
+
+                    td.textContent = value;
+
+                    tr.appendChild(td);
+
+                });
+
+                board.appendChild(tr);
+
+            });
+
+
+            // Победитель
+
+            const finished =
+                d.phase === "finished" && d.winner;
+
+            $("winnerBox").style.display =
+                finished ? "block" : "none";
+
+
+            if (finished) {
+
+                $("winner").textContent =
+                    `${d.winner.nick} · ${d.winner.score} баллов`;
+
+            }
+
+        });
+
+    </script>
+
+</body>
+</html>

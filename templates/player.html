@@ -1,0 +1,737 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Новогодний квиз</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+
+<body>
+    <div class="garland">
+        <i></i><i></i><i></i><i></i><i></i><i></i>
+        <i></i><i></i><i></i><i></i><i></i><i></i>
+        <i></i><i></i><i></i><i></i>
+    </div>
+
+    <div class="ornament ornament-left"></div>
+    <div class="ornament ornament-right"></div>
+
+    <!-- ==========================================
+         ИНТЕРФЕЙС ИГРОКА
+    =========================================== -->
+
+    <div id="playerUI">
+
+        <button
+            class="qr-open-button"
+            id="qrOpenButton"
+            onclick="toggleQR(true)"
+        >
+            QR-код
+        </button>
+
+        <div id="qrModal" class="qr-modal" style="display:none">
+            <div class="qr-modal-content">
+                <button
+                    class="qr-close-button"
+                    onclick="toggleQR(false)"
+                >
+                    Закрыть
+                </button>
+
+                <h2>Подключение к игре</h2>
+
+                <img
+                    src="/static/qr.png"
+                    class="qr"
+                    alt="QR-код для входа"
+                >
+
+                <p class="muted">
+                    Отсканируйте QR-код камерой телефона.
+                </p>
+            </div>
+        </div>
+
+        <main class="wrap">
+
+            <div class="eyebrow">
+                Зимний праздничный вечер
+            </div>
+
+            <h1>Новогодний квиз</h1>
+
+            <div class="divider-decor"></div>
+
+            <!-- ВХОД -->
+
+            <section id="login" class="card">
+                <h2>Присоединяйтесь к игре</h2>
+
+                <input
+                    id="nick"
+                    maxlength="16"
+                    placeholder="Введите ваш ник"
+                    autocomplete="nickname"
+                    style="display: none;"
+                >
+
+                <button id="joinButton">
+                    Войти в игру
+                </button>
+
+                <p class="muted">
+                    Ваш игровой ID и очки сохраняются
+                    даже после перезапуска сервера.
+                </p>
+            </section>
+
+            <!-- ОЖИДАНИЕ -->
+
+            <section
+                id="lobby"
+                class="card"
+                style="display:none"
+            >
+                <h2>Вы в игре</h2>
+
+                <p class="big" id="myNick"></p>
+
+                <p class="muted" id="myId"></p>
+
+                <p class="muted">
+                    Ожидаем начала следующего вопроса.
+                </p>
+            </section>
+
+            <!-- ВОПРОС -->
+
+            <section
+                id="game"
+                class="card"
+                style="display:none"
+            >
+                <div class="muted" id="counter"></div>
+
+                <div class="timer">
+                    <div id="bar"></div>
+                </div>
+
+                <p class="question" id="qtext"></p>
+
+                <div class="options" id="opts"></div>
+
+                <p class="muted" id="status"></p>
+            </section>
+
+            <!-- РЕЗУЛЬТАТ ВОПРОСА -->
+
+            <section
+                id="result"
+                class="card"
+                style="display:none"
+            >
+                <h2 id="rtitle"></h2>
+
+                <p class="big" id="rgain"></p>
+
+                <p class="muted" id="rscore"></p>
+
+                <p class="muted" id="rpenalty"></p>
+
+                <h3 class="nearby-title">
+                    Ближайшие места в рейтинге
+                </h3>
+
+                <div class="table-scroll">
+                    <table>
+                        <thead>
+                            <tr>
+                                <td>Место</td>
+                                <td>Игрок</td>
+                                <td>Очки</td>
+                            </tr>
+                        </thead>
+
+                        <tbody id="nearby"></tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- ФИНАЛ -->
+
+            <section
+                id="final"
+                class="card final-card"
+                style="display:none"
+            >
+                <div class="final-kicker">
+                    Итоги праздничной игры
+                </div>
+
+                <h2>Квиз завершён</h2>
+
+                <div class="winner" id="fwinner"></div>
+
+                <p class="muted" id="fyou"></p>
+
+                <div class="divider-decor"></div>
+
+                <p class="muted">
+                    Спасибо за участие!
+                </p>
+            </section>
+
+        </main>
+    </div>
+
+
+    <!-- ==========================================
+         РЕЖИМ ПРОЕКТОРА
+    =========================================== -->
+
+    <div id="screenUI" style="display:none">
+
+        <main class="wrap wide">
+
+            <div class="eyebrow">
+                Праздничная интеллектуальная игра
+            </div>
+
+            <h1>Новогодний квиз</h1>
+
+            <div class="divider-decor"></div>
+
+            <!-- ЛОББИ -->
+
+            <section
+                id="screenLobby"
+                class="card lobby-screen"
+            >
+                <h2>
+                    Сканируйте QR-код и присоединяйтесь
+                </h2>
+
+                <img
+                    src="/static/qr.png"
+                    class="qr screen-qr"
+                    alt="QR-код для входа"
+                >
+
+                <p class="big" id="screenCount">
+                    Игроков: 0
+                </p>
+            </section>
+
+            <!-- ВОПРОС -->
+
+            <section
+                id="screenGame"
+                class="card"
+                style="display:none"
+            >
+                <div class="timer">
+                    <div id="screenBar"></div>
+                </div>
+
+                <p class="big" id="screenTime"></p>
+
+                <p
+                    class="question screen-question"
+                    id="screenQuestion"
+                ></p>
+
+                <div
+                    class="options screen-options"
+                    id="screenOptions"
+                ></div>
+
+                <p
+                    class="muted"
+                    id="screenAnswered"
+                ></p>
+            </section>
+
+            <!-- РЕЙТИНГ -->
+
+            <section
+                id="screenBoard"
+                class="card"
+                style="display:none"
+            >
+                <h2>Таблица лидеров</h2>
+
+                <div class="table-scroll">
+                    <table
+                        class="screen-table"
+                        id="screenTable"
+                    ></table>
+                </div>
+            </section>
+
+            <!-- ПОБЕДИТЕЛЬ -->
+
+            <section
+                id="screenFinal"
+                class="card final-card"
+                style="display:none"
+            >
+                <div class="final-kicker">
+                    Итоги праздничной игры
+                </div>
+
+                <h2>Победитель вечера</h2>
+
+                <p
+                    class="winner"
+                    id="screenWinner"
+                ></p>
+
+                <div class="divider-decor"></div>
+
+                <p class="muted">
+                    Благодарим всех за участие!
+                </p>
+            </section>
+
+        </main>
+    </div>
+
+
+    <div class="garland garland-bottom">
+        <i></i><i></i><i></i><i></i><i></i><i></i>
+        <i></i><i></i><i></i><i></i><i></i><i></i>
+    </div>
+
+    <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+    <script src="/static/snow.js"></script>
+
+    <script>
+        const socket = io();
+        const $ = id => document.getElementById(id);
+
+        const screenMode =
+            new URLSearchParams(location.search).get("screen") === "1";
+
+
+        // ==========================================
+        // ОБЩИЕ ФУНКЦИИ
+        // ==========================================
+
+        function toggleQR(open) {
+            $("qrModal").style.display =
+                open ? "flex" : "none";
+        }
+
+
+        // ==========================================
+        // РЕЖИМ ПРОЕКТОРА
+        // ==========================================
+
+        if (screenMode) {
+
+            $("playerUI").style.display = "none";
+            $("screenUI").style.display = "block";
+
+            document.body.classList.add("projector");
+
+            socket.on("connect", () => {
+                socket.emit("screen_join");
+            });
+
+            socket.on("screen_state", d => {
+
+                const phase = d.phase;
+
+                $("screenLobby").style.display =
+                    phase === "lobby" ? "block" : "none";
+
+                $("screenGame").style.display =
+                    phase === "question" ? "block" : "none";
+
+                $("screenBoard").style.display =
+                    phase === "results" || phase === "finished"
+                        ? "block"
+                        : "none";
+
+                $("screenFinal").style.display =
+                    phase === "finished" ? "block" : "none";
+
+
+                $("screenCount").textContent =
+                    `Игроков: ${d.players}`;
+
+
+                if (d.question) {
+
+                    $("screenQuestion").textContent =
+                        d.question.text;
+
+                    $("screenOptions").innerHTML = "";
+
+                    d.question.options.forEach((option, i) => {
+
+                        const div = document.createElement("div");
+
+                        div.className = "screen-option";
+
+                        div.textContent =
+                            `${String.fromCharCode(65 + i)}. ${option}`;
+
+                        $("screenOptions").appendChild(div);
+                    });
+                }
+
+
+                if (phase === "question") {
+
+                    $("screenTime").textContent =
+                        Math.ceil(d.remaining);
+
+                    const duration = Math.max(
+                        Number(d.duration) || 1,
+                        1
+                    );
+
+                    const percent = Math.max(
+                        0,
+                        Math.min(100, d.remaining / duration * 100)
+                    );
+
+                    $("screenBar").style.width =
+                        percent + "%";
+                }
+
+
+                $("screenAnswered").textContent =
+                    `Ответили: ${d.answered} из ${d.players}`;
+
+
+                $("screenTable").innerHTML = "";
+
+                d.leaders.forEach((row, i) => {
+
+                    const tr = document.createElement("tr");
+
+                    [
+                        String(i + 1),
+                        row.nick,
+                        String(row.score)
+                    ].forEach(value => {
+
+                        const td = document.createElement("td");
+                        td.textContent = value;
+
+                        tr.appendChild(td);
+                    });
+
+                    $("screenTable").appendChild(tr);
+                });
+
+
+                if (d.winner) {
+
+                    $("screenWinner").textContent =
+                        `${d.winner.nick} · ${d.winner.score} баллов`;
+                }
+            });
+
+
+        // ==========================================
+        // РЕЖИМ ИГРОКА
+        // ==========================================
+
+        } else {
+
+            let pid = localStorage.getItem("quiz_pid");
+
+            let shownAt = 0;
+            let duration = 10;
+            let total = 10;
+            let answered = false;
+            let timerId = null;
+
+
+            function show(section) {
+
+                const sections = [
+                    "login",
+                    "lobby",
+                    "game",
+                    "result",
+                    "final"
+                ];
+
+                sections.forEach(id => {
+                    $(id).style.display =
+                        id === section ? "block" : "none";
+                });
+            }
+
+
+            function joinGame() {
+
+                const nick =
+                    $("nick").value.trim() || "Гость";
+
+                socket.emit("join", {
+                    pid: null,
+                    nick: nick
+                });
+            }
+            $("joinButton").addEventListener("click", joinGame);
+
+
+            socket.on("connect", () => {
+
+                if (pid) {
+                    socket.emit("join", {pid: pid});
+                }
+            });
+
+
+            socket.on("joined", d => {
+
+                pid = d.pid;
+
+                localStorage.setItem("quiz_pid", pid);
+
+                $("myNick").textContent = d.nick;
+
+                $("myId").textContent =
+                    `Ваш ID: ${pid} · Очки: ${d.score}`;
+
+                show("lobby");
+            });
+
+
+            // --------------------------------------
+            // ПОЛУЧЕНИЕ ВОПРОСА
+            // --------------------------------------
+
+            socket.on("question", d => {
+
+                answered = d.already_answered;
+
+                duration = d.duration;
+                total = d.duration;
+
+                shownAt =
+                    performance.now()
+                    - (d.duration - d.remaining) * 1000;
+
+                $("counter").textContent =
+                    `Вопрос ${d.index + 1} из ${d.total}`;
+
+                $("qtext").textContent = d.text;
+
+                $("status").textContent = answered
+                    ? "Ответ уже принят. Ожидаем итоги."
+                    : "Выберите один вариант ответа";
+
+
+                const box = $("opts");
+
+                box.innerHTML = "";
+
+                d.options.forEach((option, i) => {
+
+                    const button = document.createElement("button");
+
+                    button.className = "opt";
+                    button.textContent = option;
+                    button.disabled = answered;
+
+                    button.onclick = () => {
+                        chooseAnswer(i, button);
+                    };
+
+                    box.appendChild(button);
+                });
+
+
+                show("game");
+
+                startTimer();
+            });
+
+
+            // --------------------------------------
+            // ПРОДЛЕНИЕ ВРЕМЕНИ
+            // --------------------------------------
+
+            socket.on("time_extended", d => {
+
+                total += d.extra;
+            });
+
+
+            // --------------------------------------
+            // ТАЙМЕР
+            // --------------------------------------
+
+            function startTimer() {
+
+                clearInterval(timerId);
+
+                timerId = setInterval(() => {
+
+                    const elapsed =
+                        (performance.now() - shownAt) / 1000;
+
+                    const left = Math.max(
+                        0,
+                        total - elapsed
+                    );
+
+                    $("bar").style.width =
+                        (left / total * 100) + "%";
+
+                    if (left <= 0) {
+                        clearInterval(timerId);
+                    }
+
+                }, 100);
+            }
+
+
+            // --------------------------------------
+            // ОТВЕТ
+            // --------------------------------------
+
+            function chooseAnswer(index, button) {
+
+                if (answered) return;
+
+                answered = true;
+
+                const elapsed =
+                    (performance.now() - shownAt) / 1000;
+
+                socket.emit("answer", {
+                    pid: pid,
+                    choice: index,
+                    elapsed: elapsed
+                });
+
+                document
+                    .querySelectorAll(".opt")
+                    .forEach(element => {
+                        element.disabled = true;
+                    });
+
+                button.classList.add("chosen");
+
+                $("status").textContent =
+                    "Ответ принят. Ожидаем итоги.";
+            }
+
+
+            // --------------------------------------
+            // РЕЗУЛЬТАТЫ ВОПРОСА
+            // --------------------------------------
+
+            socket.on("question_result", d => {
+
+                clearInterval(timerId);
+
+                if (d.your_answer === null) {
+
+                    $("rtitle").textContent = "Время вышло";
+
+                } else if (d.your_answer === d.correct) {
+
+                    $("rtitle").textContent = "Верный ответ";
+
+                } else {
+
+                    $("rtitle").textContent = "Ответ неверный";
+                }
+
+
+                $("rgain").textContent =
+                    `+${d.gain} баллов`;
+
+                $("rscore").textContent =
+                    `Всего: ${d.score} баллов · Место ${d.rank} из ${d.of}`;
+
+                $("rpenalty").textContent =
+                    d.penalty
+                        ? "За финальное равенство снят 1 балл."
+                        : "";
+
+
+                const table = $("nearby");
+
+                table.innerHTML = "";
+
+                d.nearby.forEach(row => {
+
+                    const tr = document.createElement("tr");
+
+                    [
+                        String(row.rank),
+                        row.nick,
+                        String(row.score)
+                    ].forEach(value => {
+
+                        const td = document.createElement("td");
+
+                        td.textContent = value;
+
+                        tr.appendChild(td);
+                    });
+
+                    if (row.pid === pid) {
+                        tr.classList.add("my-position");
+                    }
+
+                    table.appendChild(tr);
+                });
+
+
+                show("result");
+            });
+
+
+            // --------------------------------------
+            // ЗАВЕРШЕНИЕ ИГРЫ
+            // --------------------------------------
+
+            socket.on("finished", d => {
+
+                clearInterval(timerId);
+
+                $("fwinner").textContent =
+                    d.winner
+                        ? `${d.winner.nick} · ${d.winner.score} баллов`
+                        : "Нет участников";
+
+
+                $("fyou").textContent =
+                    d.winner && d.winner.pid === pid
+                        ? "Вы стали победителем!"
+                        : "Поздравляем победителя и благодарим всех игроков.";
+
+                show("final");
+            });
+
+
+            // --------------------------------------
+            // СБРОС
+            // --------------------------------------
+
+            socket.on("reset", () => {
+
+                clearInterval(timerId);
+
+                answered = false;
+
+                show("lobby");
+            });
+
+        }
+    </script>
+</body>
+</html>
