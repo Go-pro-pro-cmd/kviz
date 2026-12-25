@@ -138,7 +138,7 @@
 
                 <p class="muted" id="rscore"></p>
 
-                <p class="muted" id="rpenalty"></p>
+                
 
                 <h3 class="nearby-title">
                     Ближайшие места в рейтинге
@@ -304,7 +304,7 @@
         <i></i><i></i><i></i><i></i><i></i><i></i>
     </div>
 
-    <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+    <script src="/static/socket.io.min.js"></script>
     <script src="/static/snow.js"></script>
 
     <script>
@@ -473,14 +473,18 @@
             function joinGame() {
 
                 const nick =
-                    $("nick").value.trim() || "Гость";
+                    $("nick").value.trim();
 
                 socket.emit("join", {
                     pid: null,
                     nick: nick
                 });
             }
-            $("joinButton").addEventListener("click", joinGame);
+            $("joinButton").addEventListener("click", () => {
+                $("joinButton").disabled = true;
+                setTimeout(() => { $("joinButton").disabled = false; }, 4000);
+                joinGame();
+            });
 
 
             socket.on("connect", () => {
@@ -656,10 +660,7 @@
                 $("rscore").textContent =
                     `Всего: ${d.score} баллов · Место ${d.rank} из ${d.of}`;
 
-                $("rpenalty").textContent =
-                    d.penalty
-                        ? "За финальное равенство снят 1 балл."
-                        : "";
+                
 
 
                 const table = $("nearby");

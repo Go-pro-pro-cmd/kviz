@@ -1,76 +1,114 @@
+import hmac
 import json
+import math
 import os
-import random
+import secrets
 import sqlite3
+import threading
 import time
-import uuid
+from contextlib import closing
 from pathlib import Path
 
-from flask import Flask, render_template, redirect
+from flask import Flask, redirect, render_template, request
 from flask_socketio import SocketIO, emit, join_room
 
 BASE_DIR = Path(__file__).resolve().parent
 DATABASE = BASE_DIR / "quiz.sqlite3"
 QUESTIONS_FILE = BASE_DIR / "questions.json"
 
-ADMIN_PASSWORD = "КозловаЕЮ"
+PORT = int(os.environ.get("QUIZ_PORT", "80"))
 
-MAX_POINTS = 100
+ADMIN_PASSWORD = "КозловаЕЮ"
+PASSWORD_GENERATED = not ADMIN_PASSWORD
+if PASSWORD_GENERATED:
+    ADMIN_PASSWORD = secrets.token_hex(3)
+
+MAX_POINTS = 100          # очки за мгновенный верный ответ
+MIN_CORRECT_POINTS = 5    # верный ответ в добавленное время не обнуляется
+GRACE_SECONDS = 1.5       # запас на задержку сети после окончания таймера
+NEXT_GUARD_SECONDS = 2.0  # защита от двойного клика ведущего
 
 app = Flask(__name__)
-app.config["SECRET_KEY"] = os.environ.get(
-    "QUIZ_SECRET_KEY",
-    uuid.uuid4().hex
-)
+app.config["SECRET_KEY"] = os.environ.get("QUIZ_SECRET_KEY", secrets.token_hex(16))
+socketio = SocketIO(app, cors_allowed_origins="*", async_mode="threading")
 
-socketio = SocketIO(app, cors_allowed_origins="*")
+# Один общий замок: обработчики и таймер работают в разных потоках.
+lock = threading.RLock()
 
 
 # --------------------------------------------------
-# БАЗА ДАННЫХ
+# БАЗА ДАННЫХ: ровно три колонки (player, id, score)
+# id выдаётся базой по порядку: 1, 2, 3, ... и не повторяется
+# score хранится точным числом, игрокам показывается целое
 # --------------------------------------------------
 
 def db_connect():
-    conn = sqlite3.connect(DATABASE)
+    conn = sqlite3.connect(DATABASE, timeout=10)
     conn.row_factory = sqlite3.Row
     return conn
 
 
 def init_db():
-    with db_connect() as conn:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS players (
-                player TEXT NOT NULL,
-                id TEXT PRIMARY KEY,
-                score INTEGER NOT NULL DEFAULT 0
+    # Если база осталась от старой версии (id был текстом), откладываем её в сторону.
+    if DATABASE.exists():
+        with closing(db_connect()) as conn:
+            cols = {
+                row["name"]: row["type"].upper()
+                for row in conn.execute("PRAGMA table_info(players)")
+            }
+        if cols and (cols.get("id") != "INTEGER" or cols.get("score") != "REAL"):
+            DATABASE.rename(
+                DATABASE.with_name(f"quiz_old_{int(time.time())}.sqlite3")
             )
-        """)
+
+    with closing(db_connect()) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        with conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS players (
+                    player TEXT NOT NULL,
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    score REAL NOT NULL DEFAULT 0
+                )
+            """)
+
+
+def create_player_row(nick):
+    with closing(db_connect()) as conn, conn:
+        cur = conn.execute(
+            "INSERT INTO players (player, score) VALUES ('', 0)"
+        )
+        row_id = cur.lastrowid
+        name = f"{nick} #{row_id}" if nick else f"Игрок {row_id}"
+        conn.execute(
+            "UPDATE players SET player = ? WHERE id = ?", (name, row_id)
+        )
+    return row_id, name
 
 
 def save_player(pid):
     p = players[pid]
-
-    with db_connect() as conn:
+    with closing(db_connect()) as conn, conn:
         conn.execute(
-            """
-            INSERT INTO players (player, id, score)
-            VALUES (?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                player = excluded.player,
-                score = excluded.score
-            """,
-            (p["nick"], pid, p["score"])
+            "UPDATE players SET player = ?, score = ? WHERE id = ?",
+            (p["nick"], p["score"], int(pid)),
         )
 
 
 def save_all_scores():
-    with db_connect() as conn:
+    with closing(db_connect()) as conn, conn:
         conn.executemany(
             "UPDATE players SET score = ? WHERE id = ?",
-            [
-                (p["score"], pid)
-                for pid, p in players.items()
-            ]
+            [(p["score"], int(pid)) for pid, p in players.items()],
+        )
+
+
+def delete_players(pids):
+    if not pids:
+        return
+    with closing(db_connect()) as conn, conn:
+        conn.executemany(
+            "DELETE FROM players WHERE id = ?", [(int(pid),) for pid in pids]
         )
 
 
@@ -83,307 +121,240 @@ def load_questions():
         questions = json.load(f)
 
     if not isinstance(questions, list) or not questions:
-        raise ValueError(
-            "questions.json должен содержать список вопросов"
-        )
+        raise ValueError("questions.json должен содержать список вопросов")
 
     for number, q in enumerate(questions, start=1):
         if not q.get("text"):
             raise ValueError(f"Нет текста вопроса №{number}")
 
-        if not isinstance(q.get("options"), list):
-            raise ValueError(f"Нет вариантов ответа №{number}")
-
-        if len(q["options"]) < 2:
-            raise ValueError(
-                f"У вопроса №{number} должно быть минимум два варианта"
-            )
+        if not isinstance(q.get("options"), list) or len(q["options"]) < 2:
+            raise ValueError(f"У вопроса №{number} нужно минимум два варианта")
 
         correct = int(q.get("correct", -1))
-
         if not 0 <= correct < len(q["options"]):
-            raise ValueError(
-                f"Неверный правильный ответ у вопроса №{number}"
-            )
+            raise ValueError(f"Неверный правильный ответ у вопроса №{number}")
 
-        if int(q.get("time", 10)) <= 0:
-            raise ValueError(
-                f"Время вопроса №{number} должно быть больше нуля"
-            )
+        seconds = int(q.get("time", 10))
+        if seconds <= 0:
+            raise ValueError(f"Время вопроса №{number} должно быть больше нуля")
+
+        q["correct"] = correct
+        q["time"] = seconds
 
     return questions
 
 
-QUESTIONS = load_questions()
-init_db()
-
-
 # --------------------------------------------------
-# СОСТОЯНИЕ ИГРЫ
+# СОСТОЯНИЕ
 # --------------------------------------------------
 
 state = {
-    "phase": "lobby",
+    "phase": "lobby",   # lobby | question | results | finished
     "index": -1,
     "deadline": 0.0,
-    "duration": 0
+    "duration": 0,
+    "started_at": 0.0,
+    "changed_at": 0.0,
+    "token": 0,
 }
 
-players = {}
+players = {}      # pid (строка) -> данные игрока
+sid_to_pid = {}   # подключение -> pid (кто сейчас онлайн)
 
 
-def refresh_players_from_db():
-    with db_connect() as conn:
-        rows = conn.execute(
-            "SELECT player, id, score FROM players"
-        ).fetchall()
+def new_player(nick, score=0.0):
+    return {
+        "nick": nick,
+        "score": float(score),   # точные очки, с долями
+        "answered": None,
+        "last_gain": 0,
+        "correct": 0,            # число верных ответов в этой игре
+        "final_elapsed": None,   # время верного ответа на последний вопрос
+    }
 
+
+def load_players():
+    with closing(db_connect()) as conn:
+        rows = conn.execute("SELECT player, id, score FROM players").fetchall()
     for row in rows:
-        pid = row["id"]
-
-        players[pid] = {
-            "nick": row["player"],
-            "score": int(row["score"]),
-            "answered": None,
-            "last_gain": 0,
-            "final_elapsed": None,
-            "score_before_final": None,
-            "last_penalty": 0
-        }
+        players[str(row["id"])] = new_player(row["player"], row["score"])
 
 
-refresh_players_from_db()
+init_db()
+QUESTIONS = load_questions()
+load_players()
 
 
 # --------------------------------------------------
 # ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
 # --------------------------------------------------
 
-def public_question():
-    q = QUESTIONS[state["index"]]
+def shown(value):
+    """Очки так, как их видят игроки: целое число."""
+    return int(math.floor(value + 0.5))
 
-    return {
-        "index": state["index"],
-        "total": len(QUESTIONS),
-        "text": q["text"],
-        "options": q["options"]
-    }
+
+def connected_pids():
+    return {pid for pid in sid_to_pid.values() if pid in players}
 
 
 def remaining():
     return max(0.0, state["deadline"] - time.time())
 
 
-def leaderboard(limit=None):
-    rows = sorted(
-        players.items(),
-        key=lambda item: (
-            -item[1]["score"],
-            item[1]["final_elapsed"]
-            if item[1]["final_elapsed"] is not None
-            else float("inf"),
-            item[1]["nick"].casefold()
-        )
+def public_question():
+    q = QUESTIONS[state["index"]]
+    return {
+        "index": state["index"],
+        "total": len(QUESTIONS),
+        "text": q["text"],
+        "options": q["options"],
+    }
+
+
+def rank_key(item):
+    """Порядок мест. Ничья невозможна: последний ключ (id) у всех разный.
+
+    1) точные очки, 2) больше верных ответов,
+    3) быстрее верный ответ на финальный вопрос, 4) раньше зашёл в игру.
+    Ничего не вычитается: игроки видят обычные очки.
+    """
+    pid, p = item
+    t = p["final_elapsed"]
+    return (
+        -round(p["score"], 6),
+        -p["correct"],
+        t if t is not None else math.inf,
+        int(pid),
     )
 
+
+def leaderboard(limit=None):
+    rows = sorted(players.items(), key=rank_key)
     result = [
         {
             "pid": pid,
             "nick": p["nick"],
-            "score": p["score"]
+            "score": shown(p["score"]),
+            "place": place,
         }
-        for pid, p in rows
+        for place, (pid, p) in enumerate(rows, start=1)
     ]
-
     return result[:limit] if limit is not None else result
 
 
-def get_nearby_players(pid):
-    board = leaderboard()
-
+def nearby_for(pid, board):
     position = next(
-        (
-            index
-            for index, row in enumerate(board)
-            if row["pid"] == pid
-        ),
-        None
+        (i for i, row in enumerate(board) if row["pid"] == pid), None
     )
-
     if position is None:
         return [], 0
 
-    # Игрок плюс максимум четыре места выше и четыре ниже.
-    nearby = board[
-        max(0, position - 4):
-        min(len(board), position + 5)
+    start = max(0, position - 4)
+    nearby = [
+        {**row, "rank": row["place"]}
+        for row in board[start:position + 5]
     ]
-
-    result = []
-
-    for index, row in enumerate(
-        board[
-            max(0, position - 4):
-            min(len(board), position + 5)
-        ],
-        start=max(0, position - 4) + 1
-    ):
-        result.append({
-            **row,
-            "rank": index
-        })
-
-    return result, position + 1
+    return nearby, position + 1
 
 
 def broadcast_admin_stats():
-    answered = sum(
-        1
-        for p in players.values()
-        if p["answered"] is not None
-    )
+    with lock:
+        online = connected_pids()
+        answered = sum(
+            1 for pid in online if players[pid]["answered"] is not None
+        )
+        leaders = leaderboard()
+        winner = (
+            leaders[0] if state["phase"] == "finished" and leaders else None
+        )
+        left = remaining()
 
-    leaders = leaderboard()
+        socketio.emit(
+            "admin_stats",
+            {
+                "phase": state["phase"],
+                "index": state["index"],
+                "total": len(QUESTIONS),
+                "players": len(online),
+                "registered": len(players),
+                "answered": answered,
+                "remaining": left,
+                "leaders": leaders,
+                "winner": winner,
+            },
+            to="admin",
+        )
 
-    winner = (
-        leaders[0]
-        if state["phase"] == "finished" and leaders
-        else None
-    )
-
-    socketio.emit(
-        "admin_stats",
-        {
-            "phase": state["phase"],
-            "index": state["index"],
-            "total": len(QUESTIONS),
-            "players": len(players),
-            "answered": answered,
-            "remaining": remaining(),
-            "leaders": leaders,
-            "winner": winner
-        },
-        to="admin"
-    )
-
-    socketio.emit(
-        "screen_state",
-        {
-            "phase": state["phase"],
-            "index": state["index"],
-            "total": len(QUESTIONS),
-            "players": len(players),
-            "answered": answered,
-            "remaining": remaining(),
-            "duration": state["duration"],
-            "question": (
-                public_question()
-                if state["phase"] in ("question", "results")
-                else None
-            ),
-            "leaders": leaderboard(10),
-            "winner": winner
-        },
-        to="screen"
-    )
+        socketio.emit(
+            "screen_state",
+            {
+                "phase": state["phase"],
+                "index": state["index"],
+                "total": len(QUESTIONS),
+                "players": len(online),
+                "answered": answered,
+                "remaining": left,
+                "duration": state["duration"],
+                "question": (
+                    public_question()
+                    if state["phase"] in ("question", "results")
+                    else None
+                ),
+                "leaders": leaders[:10],
+                "winner": winner,
+            },
+            to="screen",
+        )
 
 
 # --------------------------------------------------
-# ЗАВЕРШЕНИЕ ВОПРОСА
+# ЗАВЕРШЕНИЕ ВОПРОСА И ТАЙМЕР
 # --------------------------------------------------
 
 def close_question():
-    if state["phase"] != "question":
-        return
+    with lock:
+        if state["phase"] != "question":
+            return
 
-    is_final = state["index"] == len(QUESTIONS) - 1
-    correct = QUESTIONS[state["index"]]["correct"]
+        state["phase"] = "results"
+        state["changed_at"] = time.time()
 
-    # На финальном вопросе разбираем равенство,
-    # которое было у игроков до начала финала.
-    if is_final:
-        groups = {}
+        correct = QUESTIONS[state["index"]]["correct"]
+        board = leaderboard()
 
-        for pid, p in players.items():
-            previous_score = p["score_before_final"]
+        for pid, p in list(players.items()):
+            nearby, rank = nearby_for(pid, board)
+            socketio.emit(
+                "question_result",
+                {
+                    "correct": correct,
+                    "your_answer": p["answered"],
+                    "gain": p["last_gain"],
+                    "score": shown(p["score"]),
+                    "rank": rank,
+                    "of": len(players),
+                    "nearby": nearby,
+                },
+                to=pid,
+            )
 
-            if previous_score is None:
-                continue
-
-            groups.setdefault(
-                previous_score,
-                []
-            ).append((pid, p))
-
-        for group in groups.values():
-            correct_answers = [
-                (pid, p)
-                for pid, p in group
-                if p["answered"] == correct
-            ]
-
-            if len(correct_answers) > 1:
-                fastest_pid, fastest_player = min(
-                    correct_answers,
-                    key=lambda item: (
-                        item[1]["final_elapsed"]
-                        if item[1]["final_elapsed"] is not None
-                        else float("inf")
-                    )
-                )
-
-                for pid, p in correct_answers:
-                    if pid == fastest_pid:
-                        continue
-
-                    p["score"] = max(0, p["score"] - 1)
-                    p["last_penalty"] = 1
-
-                    save_player(pid)
-
-    state["phase"] = "results"
-
-    # После возможного штрафа формируем окончательный рейтинг.
-    for pid, p in players.items():
-        nearby, rank = get_nearby_players(pid)
-
-        socketio.emit(
-            "question_result",
-            {
-                "correct": correct,
-                "your_answer": p["answered"],
-                "gain": p["last_gain"],
-                "score": p["score"],
-                "rank": rank,
-                "of": len(players),
-                "nearby": nearby,
-                "penalty": p["last_penalty"]
-            },
-            to=pid
-        )
-
-    broadcast_admin_stats()
+        broadcast_admin_stats()
 
 
-# --------------------------------------------------
-# ТАЙМЕР
-# --------------------------------------------------
-
-def timer_watcher(question_index):
+def timer_watcher(token):
     while True:
         socketio.sleep(0.25)
 
-        if (
-            state["phase"] != "question"
-            or state["index"] != question_index
-        ):
-            return
+        with lock:
+            if state["phase"] != "question" or state["token"] != token:
+                return
 
-        if remaining() <= 0:
-            close_question()
-            return
+            if time.time() >= state["deadline"] + GRACE_SECONDS:
+                close_question()
+                return
 
-        broadcast_admin_stats()
+            broadcast_admin_stats()
 
 
 # --------------------------------------------------
@@ -406,160 +377,147 @@ def screen_page():
 
 
 # --------------------------------------------------
-# ПОДКЛЮЧЕНИЕ ИГРОКОВ
+# ИГРОКИ
 # --------------------------------------------------
 
 @socketio.on("join")
 def on_join(data):
-    pid = data.get("pid")
+    data = data if isinstance(data, dict) else {}
 
-    if pid and pid in players:
-        pass
+    with lock:
+        raw = data.get("pid")
+        pid = str(raw) if raw not in (None, "") else None
 
-    else:
-        nick = (
-            data.get("nick") or "Гость"
-        ).strip()[:16] or "Гость"
+        # Тот же человек вернулся (обновил страницу) либо дважды нажал «Войти».
+        if pid is None or pid not in players:
+            pid = sid_to_pid.get(request.sid)
 
-        pid = uuid.uuid4().hex[:8]
-        tag = random.randint(1000, 9999)
+        if pid is None or pid not in players:
+            nick = str(data.get("nick") or "").strip()[:16]
+            row_id, name = create_player_row(nick)
+            pid = str(row_id)
+            players[pid] = new_player(name)
 
-        display_name = f"{tag}"
+        sid_to_pid[request.sid] = pid
+        join_room(pid)
 
-        players[pid] = {
-            "nick": display_name,
-            "score": 0,
-            "answered": None,
-            "last_gain": 0,
-            "final_elapsed": None,
-            "score_before_final": None,
-            "last_penalty": 0
-        }
-
-        save_player(pid)
-
-    join_room(pid)
-
-    p = players[pid]
-
-    emit(
-        "joined",
-        {
-            "pid": pid,
-            "nick": p["nick"],
-            "score": p["score"]
-        }
-    )
-
-    if state["phase"] == "question":
-        emit(
-            "question",
-            {
-                **public_question(),
-                "remaining": remaining(),
-                "duration": state["duration"],
-                "already_answered": (
-                    p["answered"] is not None
-                )
-            }
-        )
-
-    elif state["phase"] == "finished":
-        leaders = leaderboard()
+        p = players[pid]
 
         emit(
-            "finished",
-            {
-                "winner": leaders[0] if leaders else None,
-                "leaders": leaders[:10],
-                "your_score": p["score"]
-            }
+            "joined",
+            {"pid": pid, "nick": p["nick"], "score": shown(p["score"])},
         )
 
-    elif state["phase"] == "results":
-        correct = QUESTIONS[state["index"]]["correct"]
-        nearby, rank = get_nearby_players(pid)
+        phase = state["phase"]
 
-        emit(
-            "question_result",
-            {
-                "correct": correct,
-                "your_answer": p["answered"],
-                "gain": p["last_gain"],
-                "score": p["score"],
-                "rank": rank,
-                "of": len(players),
-                "nearby": nearby,
-                "penalty": p["last_penalty"]
-            }
-        )
+        if phase == "question":
+            emit(
+                "question",
+                {
+                    **public_question(),
+                    "remaining": remaining(),
+                    "duration": state["duration"],
+                    "already_answered": p["answered"] is not None,
+                },
+            )
 
-    broadcast_admin_stats()
+        elif phase == "finished":
+            leaders = leaderboard()
+            emit(
+                "finished",
+                {
+                    "winner": leaders[0] if leaders else None,
+                    "leaders": leaders[:10],
+                    "your_score": shown(p["score"]),
+                },
+            )
+
+        elif phase == "results":
+            board = leaderboard()
+            nearby, rank = nearby_for(pid, board)
+            emit(
+                "question_result",
+                {
+                    "correct": QUESTIONS[state["index"]]["correct"],
+                    "your_answer": p["answered"],
+                    "gain": p["last_gain"],
+                    "score": shown(p["score"]),
+                    "rank": rank,
+                    "of": len(players),
+                    "nearby": nearby,
+                },
+            )
+
+        broadcast_admin_stats()
 
 
-# --------------------------------------------------
-# ОТВЕТ ИГРОКА
-# --------------------------------------------------
+@socketio.on("disconnect")
+def on_disconnect(*args):
+    with lock:
+        sid_to_pid.pop(request.sid, None)
+        broadcast_admin_stats()
+
 
 @socketio.on("answer")
 def on_answer(data):
-    pid = data.get("pid")
-    p = players.get(pid)
-
-    if (
-        not p
-        or state["phase"] != "question"
-        or p["answered"] is not None
-    ):
+    if not isinstance(data, dict):
         return
 
-    try:
-        choice = int(data.get("choice"))
-        elapsed = float(
-            data.get("elapsed", state["duration"])
-        )
+    with lock:
+        pid = str(data.get("pid"))
+        p = players.get(pid)
 
-    except (TypeError, ValueError):
-        return
+        if p is None or state["phase"] != "question" or p["answered"] is not None:
+            return
 
-    options = QUESTIONS[state["index"]]["options"]
+        if time.time() > state["deadline"] + GRACE_SECONDS:
+            return
 
-    if not 0 <= choice < len(options):
-        return
+        try:
+            choice = int(data.get("choice"))
+            elapsed = float(data.get("elapsed", state["duration"]))
+        except (TypeError, ValueError):
+            return
 
-    elapsed = min(
-        max(elapsed, 0.0),
-        float(state["duration"])
-    )
+        if not math.isfinite(elapsed):
+            return
 
-    p["answered"] = choice
+        question = QUESTIONS[state["index"]]
 
-    if choice == QUESTIONS[state["index"]]["correct"]:
-        gain = round(
-            MAX_POINTS
-            * (state["duration"] - elapsed)
-            / state["duration"]
-        )
-    else:
-        gain = 0
+        if not 0 <= choice < len(question["options"]):
+            return
 
-    p["last_gain"] = gain
-    p["score"] += gain
+        duration = float(state["duration"])
+        elapsed = min(max(elapsed, 0.0), duration)
 
-    if state["index"] == len(QUESTIONS) - 1:
-        p["final_elapsed"] = elapsed
+        p["answered"] = choice
 
-    save_player(pid)
+        if choice == question["correct"]:
+            gain_exact = max(
+                MIN_CORRECT_POINTS,
+                MAX_POINTS * (duration - elapsed) / duration,
+            )
+            p["correct"] += 1
 
-    emit("answer_accepted")
+            if state["index"] == len(QUESTIONS) - 1:
+                p["final_elapsed"] = elapsed
+        else:
+            gain_exact = 0.0
 
-    broadcast_admin_stats()
+        # Игрок видит целые числа, и они всегда сходятся с его итогом.
+        before = shown(p["score"])
+        p["score"] += gain_exact
+        p["last_gain"] = shown(p["score"]) - before
 
-    if players and all(
-        player["answered"] is not None
-        for player in players.values()
-    ):
-        close_question()
+        save_player(pid)
+        emit("answer_accepted")
+
+        online = connected_pids()
+
+        if online and all(players[x]["answered"] is not None for x in online):
+            close_question()
+        else:
+            broadcast_admin_stats()
 
 
 # --------------------------------------------------
@@ -576,9 +534,16 @@ def on_screen_join():
 # АДМИНИСТРАТОР
 # --------------------------------------------------
 
+def is_admin(data):
+    if not isinstance(data, dict):
+        return False
+    given = str(data.get("password", "")).encode("utf-8")
+    return hmac.compare_digest(given, ADMIN_PASSWORD.encode("utf-8"))
+
+
 @socketio.on("admin_join")
 def on_admin_join(data):
-    if data.get("password") != ADMIN_PASSWORD:
+    if not is_admin(data):
         emit("admin_denied")
         return
 
@@ -587,100 +552,85 @@ def on_admin_join(data):
     broadcast_admin_stats()
 
 
-def is_admin(data):
-    return data.get("password") == ADMIN_PASSWORD
-
-
 @socketio.on("admin_next")
 def on_admin_next(data):
     if not is_admin(data):
         return
 
-    if state["phase"] == "question":
-        close_question()
-        return
+    with lock:
+        now = time.time()
 
-    if state["index"] + 1 >= len(QUESTIONS):
-        state["phase"] = "finished"
+        # Двойной клик не должен сразу закрыть или пропустить вопрос.
+        if now - state["changed_at"] < NEXT_GUARD_SECONDS:
+            return
 
-        leaders = leaderboard()
+        if state["phase"] == "question":
+            close_question()
+            return
+
+        if state["index"] + 1 >= len(QUESTIONS):
+            if state["phase"] != "finished":
+                state["phase"] = "finished"
+                state["changed_at"] = now
+                leaders = leaderboard()
+                socketio.emit(
+                    "finished",
+                    {
+                        "winner": leaders[0] if leaders else None,
+                        "leaders": leaders[:10],
+                    },
+                )
+            broadcast_admin_stats()
+            return
+
+        state["index"] += 1
+        q = QUESTIONS[state["index"]]
+
+        state["phase"] = "question"
+        state["duration"] = q["time"]
+        state["started_at"] = now
+        state["changed_at"] = now
+        state["deadline"] = now + state["duration"]
+        state["token"] += 1
+
+        for p in players.values():
+            p["answered"] = None
+            p["last_gain"] = 0
 
         socketio.emit(
-            "finished",
+            "question",
             {
-                "winner": leaders[0] if leaders else None,
-                "leaders": leaders[:10]
-            }
+                **public_question(),
+                "remaining": state["duration"],
+                "duration": state["duration"],
+                "already_answered": False,
+            },
         )
 
+        socketio.start_background_task(timer_watcher, state["token"])
         broadcast_admin_stats()
-        return
-
-    state["index"] += 1
-
-    q = QUESTIONS[state["index"]]
-
-    state["phase"] = "question"
-    state["duration"] = int(q.get("time", 10))
-    state["deadline"] = time.time() + state["duration"]
-
-    is_final = state["index"] == len(QUESTIONS) - 1
-
-    for p in players.values():
-        p["answered"] = None
-        p["last_gain"] = 0
-        p["last_penalty"] = 0
-
-        if is_final:
-            p["score_before_final"] = p["score"]
-            p["final_elapsed"] = None
-
-    socketio.emit(
-        "question",
-        {
-            **public_question(),
-            "remaining": state["duration"],
-            "duration": state["duration"],
-            "already_answered": False
-        }
-    )
-
-    socketio.start_background_task(
-        timer_watcher,
-        state["index"]
-    )
-
-    broadcast_admin_stats()
 
 
 @socketio.on("admin_extend")
 def on_admin_extend(data):
-    if (
-        not is_admin(data)
-        or state["phase"] != "question"
-    ):
+    if not is_admin(data):
         return
 
-    try:
-        extra = max(
-            1,
-            min(int(data.get("seconds", 5)), 120)
+    with lock:
+        if state["phase"] != "question":
+            return
+
+        try:
+            extra = max(1, min(int(data.get("seconds", 5)), 120))
+        except (TypeError, ValueError):
+            return
+
+        state["deadline"] += extra
+
+        socketio.emit(
+            "time_extended", {"remaining": remaining(), "extra": extra}
         )
-
-    except (TypeError, ValueError):
-        return
-
-    state["deadline"] += extra
-
-    socketio.emit(
-        "time_extended",
-        {
-            "remaining": remaining(),
-            "extra": extra
-        }
-    )
-
-    broadcast_admin_stats()
+        broadcast_admin_stats()
 
 
 @socketio.on("admin_skip")
@@ -694,27 +644,39 @@ def on_admin_reset(data):
     if not is_admin(data):
         return
 
-    state.update(
-        phase="lobby",
-        index=-1,
-        deadline=0.0,
-        duration=0
-    )
-
-    for p in players.values():
-        p.update(
-            score=0,
-            answered=None,
-            last_gain=0,
-            final_elapsed=None,
-            score_before_final=None,
-            last_penalty=0
+    with lock:
+        state.update(
+            phase="lobby",
+            index=-1,
+            deadline=0.0,
+            duration=0,
+            started_at=0.0,
+            changed_at=time.time(),
+            token=state["token"] + 1,
         )
 
-    save_all_scores()
+        # Отключённые игроки (в том числе тестовые) убираются из списка.
+        online = connected_pids()
+        ghosts = [pid for pid in players if pid not in online]
 
-    socketio.emit("reset")
-    broadcast_admin_stats()
+        for pid in ghosts:
+            del players[pid]
+
+        delete_players(ghosts)
+
+        for p in players.values():
+            p.update(
+                score=0.0,
+                answered=None,
+                last_gain=0,
+                correct=0,
+                final_elapsed=None,
+            )
+
+        save_all_scores()
+
+        socketio.emit("reset")
+        broadcast_admin_stats()
 
 
 # --------------------------------------------------
@@ -723,10 +685,13 @@ def on_admin_reset(data):
 
 if __name__ == "__main__":
     print("Новогодний квиз запущен.")
-    print("Админ-пароль задаётся через QUIZ_ADMIN_PASSWORD.")
+    suffix = "" if PORT == 80 else f":{PORT}"
+    print(f"Игроки:  http://АДРЕС{suffix}/   (в QR-коде должен быть именно этот адрес)")
+    print(f"Админка: http://АДРЕС{suffix}/admin")
+    print(f"Экран:   http://АДРЕС{suffix}/screen")
 
-    socketio.run(
-        app,
-        host="0.0.0.0",
-        port=80
-    )
+    if PASSWORD_GENERATED:
+        print(f"Пароль администратора на этот запуск: {ADMIN_PASSWORD}")
+        print("Чтобы задать свой, установите QUIZ_ADMIN_PASSWORD.")
+
+    socketio.run(app, host="0.0.0.0", port=PORT, allow_unsafe_werkzeug=True)

@@ -217,7 +217,7 @@
     </div>
 
 
-    <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+    <script src="/static/socket.io.min.js"></script>
     <script src="/static/snow.js"></script>
 
     <script>
@@ -344,7 +344,7 @@
             () => {
 
                 const confirmed = confirm(
-                    "Обнулить очки всех игроков и начать заново?"
+                    "Обнулить очки и убрать из списка отключённых игроков?"
                 );
 
                 if (confirmed) {
@@ -380,7 +380,7 @@
 
 
             $("counts").textContent =
-                `${d.players} · ответили ${d.answered}`;
+                `${d.players} онлайн из ${d.registered} · ответили ${d.answered}`;
 
 
             // Таблица рейтинга
